@@ -1,21 +1,45 @@
-# MLB Postseason Model
+# MLB postseason model
 
-A pitch-level scouting model and simulator for the whole 2026 MLB postseason. It pulls every Statcast
-pitch of the season from Baseball Savant, builds hitter and pitcher profiles by pitch type, rates every
-pitcher's stuff, measures how each manager uses his bullpen, and simulates games plate appearance by
-plate appearance to get odds for every series and the World Series.
+I built this to predict the 2026 MLB postseason. It pulls every Statcast pitch of the 2026 regular season from Baseball Savant, builds hitter and pitcher profiles by pitch type, rates every pitcher's stuff with a gradient-boosted model, and learns how each manager uses his bullpen. Then it plays games one plate appearance at a time. Simulating the bracket 5,000 times gives every team's odds to win each round and the World Series.
+
+It started as a scouting report for a possible White Sox vs Rays ALCS and grew into a model of the whole bracket. The real ALCS ended up being Rays vs Guardians, but the two-team deep dive works for any matchup.
 
 Live dashboard: https://whynot616.github.io/mlb-postseason-model/
 
-Two pages, published with GitHub Pages:
+There are two pages, published with GitHub Pages. `docs/index.html` is the postseason hub: every series simulated from the live bracket, each team's odds by round, the next game in every series with the model's line next to the betting market's, and the model's track record. `docs/series.html` is the deep dive for any two teams in `config/series.yaml`, with pitch mix, hitter vs starter, zones, platoon splits, bullpens, defense and park.
 
-- `docs/index.html`, the **postseason hub**: every remaining series simulated from the live bracket,
-  odds for every team to win each round and the World Series, the next game in every series with the
-  model's line next to the betting market's, and the model's track record.
-- `docs/series.html`, the **series deep dive** for any two teams in `config/series.yaml` (the 2026
-  ALCS between the White Sox and Rays is the first one built): pitch mix, hitter vs starter, zones, platoon, bullpens, defense and park.
+## What it found
 
-## What it does
+Everything below is scored on data the model never saw while it was being fit. Settings were picked on separate validation windows, never on the test set. I'd rather be straight about these numbers than oversell them.
+
+Plate appearances. Trained on games before August 1 (124,562 PAs) and tested on the 58,591 PAs after, the outcome model's log loss was 1.4395 against 1.4569 for league averages, about 1.2% better. On the 2,917 plate appearances of the 2026 postseason it was 1.8% better. Single plate appearances are mostly noise, so a gain of a percent or two is about what a good model gets.
+
+Two ideas didn't pan out. Tilting outcomes by pitch mix made validation loss worse, so its weight is zero and the pitch-mix tables are only descriptive. The Stuff+ model added nothing as a direct adjustment either. Used as each pitcher's starting point before his own results, it helped by 0.02% on the test set, which is real but tiny.
+
+Games. These are the 777 games from August 1 to the end of the season, predicted using only information available before each game (actual lineups and starters, recent bullpen use). Lower Brier is better.
+
+| Predictor | Brier score |
+|---|---|
+| DraftKings closing line | .2372 |
+| This model | .2387 |
+| Log5 on win% | .2392 |
+| Log5 on Pythagorean record | .2419 |
+| Home field only | .2486 |
+| Coin flip | .2500 |
+
+It clearly beats home field and a coin flip. Against the simple log5 baselines it's about even, and the market is better than it. A regression of results on the market line plus the model's disagreement with it found no reliable information in those disagreements. Calibration is reasonable: favorites it gave 57.8% on average won 59.3% of the time. In the 40 postseason games its Brier was .2443 to the market's .2440, but 40 games is far too few to mean much.
+
+October scoring. Across the 2021 to 2025 postseasons (208 games), teams scored about 90% of what their regular-season numbers predicted (95% interval 85% to 96%), so the simulator scales scoring down to match.
+
+The bracket. On October 6, during the Division Series, the model had Milwaukee as the most likely champion at 33%. The Brewers beat Tampa Bay in five games to win the World Series.
+
+## Known limits
+
+The weakest parts are the starter hook and bullpen logic, which come from regular-season usage, and the October scoring adjustment, which is one number fit on 208 games. Managers pull starters earlier in October than the model assumes.
+
+There's no injury or roster feed. Announced probables and recent lineups are the only signal, and wrong picks have to be pinned by hand in `config/playoffs.yaml`. The rotation picker takes the most rested of a team's last four starters with at least four days off, so it doesn't know about openers or bullpen games. Games in rounds where the teams aren't set yet use the standard 2-3-2 home pattern by seed.
+
+## How it works
 
 | Step | Module | What happens |
 |---|---|---|
@@ -85,19 +109,19 @@ exclude_pitchers: [663556]   # off the roster or hurt
 
 Edit `config/series.yaml`:
 
-- **rotation**: starters by game, by MLBAM id (the number in a player's Baseball Savant URL). Use
+- `rotation`: starters by game, by MLBAM id (the number in a player's Baseball Savant URL). Use
   `opener_max_bf` and `bulk` for an opener plus bulk pitcher.
-- **lineups**: batting orders against right-handed and left-handed starters.
-- **bullpen**: `auto` picks pitchers active in the last four weeks. Use `exclude` and `include` to
+- `lineups`: batting orders against right-handed and left-handed starters.
+- `bullpen`: `auto` picks pitchers active in the last four weeks. Use `exclude` and `include` to
   match the announced roster (McClanahan is excluded by default after his forearm injury).
-- **schedule**: dates drive bullpen rest in the simulator.
+- `schedule`: dates drive bullpen rest in the simulator.
 
 Then run `alcs all`.
 
 ## Running it on GitHub
 
 `.github/workflows/refresh.yml` runs the full pipeline on GitHub's servers and commits both pages.
-Start it from the **Actions** tab with "Run workflow". On its own it runs every morning through the
+Start it from the Actions tab with "Run workflow". On its own it runs every morning through the
 World Series (full run, about 90 minutes) and again every afternoon in bracket-only mode (about 15
 minutes), which picks up announced starters and posted lines. `.github/workflows/ci.yml` runs the tests on every push. Turn on GitHub Pages (Settings,
 Pages, deploy from branch `main`, folder `/docs`) to get a public link to the dashboard.
@@ -122,13 +146,6 @@ Claude Code extension in VS Code). It reads:
 | `/new-series <T1> <T2>` | point the deep dive at another matchup (the real ALCS, NLCS or World Series) |
 
 `alcs who "<name>"` looks up a player's MLBAM id for any of the config files.
-
-## How to read the model check
-
-Single plate appearances are mostly noise, so even good baseball models only beat league averages by
-a percent or two in log loss. The backtest trains on games before `backtest_split` and scores the
-rest. If the pitch-mix tilt does not lower out-of-sample log loss, the pipeline sets it to zero and the
-pitch-mix tables become descriptive only. The dashboard says which way it went.
 
 ## Data and terms
 
